@@ -60,6 +60,8 @@ namespace db {
 
 static logging::logger pclogger("object_storage_page_cache");
 
+double tmp_pagecache_space_amplification_goal = 1.5;
+
 // The object storage page cache: byte ranges ("pages") of sstable components,
 // which were read from the object store.
 //
@@ -119,7 +121,7 @@ schema_ptr object_storage_page_cache_table::schema() {
             // cost of rewriting the largest tier about twice each time the
             // cache's contents are replaced.
             .set_compaction_strategy(compaction::compaction_strategy_type::incremental)
-            .set_compaction_strategy_options({{"space_amplification_goal", "1.5"}})
+            .set_compaction_strategy_options({{"space_amplification_goal", fmt::format("{}", tmp_pagecache_space_amplification_goal)}})
             // The table is local, so it has no other replicas which a
             // tombstone needs to reach before it may be dropped.
             .with_tombstone_gc_options(tombstone_gc_options(tombstone_gc_mode::immediate))

@@ -1992,6 +1992,8 @@ db::config::config(std::shared_ptr<db::extensions> exts)
         "Set the maximum shares of regular compaction to the specific value. Do not set this unless you know what you are doing and suspect a problem in the controller. This option will be retired when the controller reaches more maturity.")
     , compaction_enforce_min_threshold(this, "compaction_enforce_min_threshold", liveness::LiveUpdate, value_status::Used, false,
         "If set to true, enforce the min_threshold option for compactions strictly. If false (default), Scylla may decide to compact even if below min_threshold.")
+    , tmp_object_storage_page_cache_space_amplification_goal(this, "tmp_object_storage_page_cache_space_amplification_goal", value_status::Used, 1.5,
+        "TMP, for benchmarks only: the space_amplification_goal of the system_cache.pagecache table, in (1.0, 2.0]. Read at startup.")
     , compaction_flush_all_tables_before_major_seconds(this, "compaction_flush_all_tables_before_major_seconds", value_status::Used, 86400,
         "Set the minimum interval in seconds between flushing all tables before each major compaction (default is 86400)."
         "This option is useful for maximizing tombstone garbage collection by releasing all active commitlog segments."

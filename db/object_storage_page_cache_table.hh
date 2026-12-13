@@ -51,6 +51,10 @@ class database;
 
 namespace db {
 
+// TMP, for benchmarks only: the space_amplification_goal of the pagecache
+// table. main() sets it from the configuration before the schema is built.
+extern double tmp_pagecache_space_amplification_goal;
+
 // The object storage page cache, which is stored in the system_cache.pagecache
 // table - and in the system_cache.pagecache_hits table, which records when each
 // cached page was last hit.

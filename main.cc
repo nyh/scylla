@@ -954,6 +954,12 @@ To start the scylla server proper, simply invoke as: scylla server (or just scyl
             // will apply the required memory barriers anyway.
             ser::gc_clock_using_3_1_0_serialization = cfg->enable_3_1_0_compatibility_mode();
 
+            // TMP: written before the system tables' schemas are built, and
+            // the broadcast_to_all_shards().get() below makes it visible on
+            // all shards.
+            db::tmp_pagecache_space_amplification_goal = cfg->tmp_object_storage_page_cache_space_amplification_goal();
+            startlog.info("TMP: system_cache.pagecache space_amplification_goal = {}", db::tmp_pagecache_space_amplification_goal);
+
             cfg->broadcast_to_all_shards().get();
 
             // We pass this piece of config through a global as a temporary hack.
