@@ -17,6 +17,7 @@
 #include <map>
 #include <set>
 #include <boost/lexical_cast.hpp>
+#include <fmt/ranges.h>
 #include <ranges>
 #include <seastar/core/coroutine.hh>
 #include <seastar/core/sleep.hh>
@@ -863,6 +864,7 @@ future<bool> object_storage_page_cache_table::do_put_page(sstables::sstable_id s
     // subtracts its size when it evicts it (see above).
     _pages_written = true;
     count_cached_page(sst, component_name, offset, data.size(), last_hit);
+    dbg_add(sst.uuid(), int64_t(data.size()), dbg_source::read);
     if (error) {
         std::rethrow_exception(std::move(error));
     }
@@ -1066,6 +1068,7 @@ public:
                 bytes(reinterpret_cast<const int8_t*>(data.get()), size)));
         _cache.note_copy(_sst, _component, offset, size, last_hit);
         _cache.count_cached_page(_sst, _component_name, offset, size, last_hit);
+        _cache.dbg_add(_sst.uuid(), int64_t(size), dbg_source::copy);
         _bytes += size;
         co_return true;
     }
@@ -1104,6 +1107,7 @@ private:
     void uncount() noexcept {
         if (!_finished) {
             _cache._bytes -= std::min(_cache._bytes, _bytes);
+            _cache.dbg_add(_sst.uuid(), -int64_t(_bytes), dbg_source::copy);
         }
         _hits_hold.release();
     }
@@ -1885,6 +1889,7 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
     // at once.
     const auto pass = _pass;
     const auto completed_passes = _completed_passes;
+    uint64_t dbg_deleted_bytes = 0;
     for (const auto& row : rows) {
         co_await coroutine::maybe_yield();
         const auto& component = components[row.component];
@@ -1893,6 +1898,7 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
             continue;
         }
         evicted_here++;
+        dbg_deleted_bytes += row.size;
         bool counted_by_pass = end && at_or_before(*end, end_partitions, component, row.offset)
                 && (in_batch.empty() || !in_batch.contains({component, row.offset}));
         if (_completed_passes == completed_passes || (counted_by_pass && _completed_passes == completed_passes + 1)) {
@@ -1912,6 +1918,24 @@ future<> object_storage_page_cache_table::evict_sstable(sstables::sstable_id sst
     _written_during_fetch.erase(std::remove_if(_written_during_fetch.begin(), _written_during_fetch.end(), evicted),
             _written_during_fetch.end());
     _stats.sstable_evictions += evicted_here;
+    {
+        auto run_bytes = dbg_run_bytes(sst.uuid());
+        _dbg_deleting.erase(sst.uuid());
+        auto tier = dbg_bucket(run_bytes);
+        _dbg_deleted[tier] += dbg_deleted_bytes;
+        _dbg_deleted_count[tier]++;
+        dbg_sstable e;
+        if (auto it = _dbg_sstables.find(sst.uuid()); it != _dbg_sstables.end()) {
+            e = it->second;
+            _dbg_sstables.erase(it);
+        }
+        _dbg_del_read[tier] += e.read;
+        (e.flush == 1 ? _dbg_del_flush : _dbg_del_comp)[tier] += e.copied;
+        _dbg_del_mig[tier] += e.migrated;
+        pclogger.info("pagecache-tiers deleted sst={} tier={} run_bytes={} rows_bytes={} map_bytes={} read={} copied={} migrated={} flush={} age_s={}",
+                sst.uuid(), tier, run_bytes.value_or(0), dbg_deleted_bytes, e.bytes, e.read, e.copied, e.migrated, int(e.flush),
+                std::chrono::duration_cast<std::chrono::seconds>(db_clock::now() - e.first).count());
+    }
 }
 
 future<> object_storage_page_cache_table::evict_other_sstables(const std::unordered_set<sstables::sstable_id>& live) {
@@ -2113,6 +2137,7 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
                 }
                 _bytes += r.size;
                 _bytes_added += r.size;
+                dbg_add(sst.uuid(), r.size, dbg_source::migrate);
                 if (!r.last_hit) {
                     _never_hit_bytes_added += r.size;
                 }
@@ -2140,6 +2165,7 @@ future<> object_storage_page_cache_table::copy_sstable_from_shard(sstables::ssta
                 }
                 _bytes += size;
                 _bytes_added += size;
+                dbg_add(sst.uuid(), size, dbg_source::migrate);
                 if (!last_hit) {
                     _never_hit_bytes_added += size;
                 }
@@ -2534,6 +2560,7 @@ future<> object_storage_page_cache_table::evict_in_background() {
                 co_await maybe_reset_hit_filter();
                 co_await flush_if_needed();
                 maybe_compact_pages();
+                dbg_maybe_log();
             }
         } catch (const broken_condition_variable&) {
             break;
@@ -2835,6 +2862,7 @@ future<> object_storage_page_cache_table::reconcile() {
         count_written_page(this_shard(), sst, component, offset, size, last_hit);
         _bytes += size;
         _bytes_added += size;
+        dbg_add(sst, size, dbg_source::other);
         if (!last_hit) {
             _never_hit_bytes_added += size;
         }
@@ -3106,12 +3134,17 @@ future<> object_storage_page_cache_table::compact_pages() {
         co_return;
     }
     auto counted = _bytes;
+    auto dbg_disk_before = disk_space_by_run(table).first;
+    auto dbg_start = db_clock::now();
+    dbg_log(fmt::format("major-start disk={}", dbg_disk_before));
     // These compactions may run often, and merge many sstables: unlike a
     // user's major compaction, they shouldn't postpone the regular
     // compactions of the user's tables which merge fewer sstables.
     co_await table.compact_all_sstables(tasks::make_empty_task_info(), replica::table::do_flush::no, false,
             compaction::postpone_smaller_compactions::no);
     auto [disk, runs] = disk_space_by_run(table);
+    pclogger.info("pagecache-tiers major-end in={} out={} secs={}", dbg_disk_before, disk,
+            std::chrono::duration_cast<std::chrono::seconds>(db_clock::now() - dbg_start).count());
     if (counted && !runs.empty()) {
         // The pages take at least their own size.
         _disk_overhead = std::max(1.0, double(std::ranges::max(runs | std::views::values)) / counted);
@@ -3442,9 +3475,97 @@ future<> object_storage_page_cache_table::evict_page(int16_t shard, utils::UUID 
     co_await apply(size_deletion(shard, sstable, component, offset));
     _bytes -= std::min(_bytes, uint64_t(size));
     _stats.capacity_evictions++;
+    _dbg_hand[dbg_bucket(dbg_run_bytes(sstable))] += size;
+    dbg_add(sstable, -int64_t(size), dbg_source::other);
     if (auto it = _sstables_being_evicted.find(sstable); it != _sstables_being_evicted.end() && shard == this_shard()) {
         it->second.emplace(component, offset);
     }
+}
+
+// TMP debug log "pagecache-tiers", for the SCT test branch only.
+void object_storage_page_cache_table::debug_note_origin(sstables::sstable_id sst, bool flush) noexcept {
+    _dbg_sstables[sst.uuid()].flush = flush;
+}
+
+void object_storage_page_cache_table::debug_note_deleting(sstables::sstable_id sst, uint64_t run_bytes) noexcept {
+    _dbg_deleting[sst.uuid()] = run_bytes;
+}
+
+// <64M, 64-256M, 256M-1G, 1-4G, >=4G, unknown.
+size_t object_storage_page_cache_table::dbg_bucket(std::optional<uint64_t> run_bytes) noexcept {
+    if (!run_bytes) {
+        return 5;
+    }
+    constexpr uint64_t M = 1024 * 1024;
+    auto b = *run_bytes;
+    return b < 64 * M ? 0 : b < 256 * M ? 1 : b < 1024 * M ? 2 : b < 4096 * M ? 3 : 4;
+}
+
+std::optional<uint64_t> object_storage_page_cache_table::dbg_run_bytes(utils::UUID sst) const noexcept {
+    if (auto it = _dbg_deleting.find(sst); it != _dbg_deleting.end()) {
+        return it->second;
+    }
+    auto run = debug_sst_run.find(sstables::sstable_id(sst));
+    if (run == debug_sst_run.end()) {
+        return std::nullopt;
+    }
+    auto bytes = debug_run_bytes.find(run->second);
+    if (bytes == debug_run_bytes.end()) {
+        return std::nullopt;
+    }
+    return bytes->second;
+}
+
+void object_storage_page_cache_table::dbg_add(utils::UUID sst, int64_t size, dbg_source source) noexcept {
+    try {
+        auto& e = _dbg_sstables[sst];
+        if (size < 0) {
+            auto n = uint64_t(-size);
+            e.bytes -= std::min(e.bytes, n);
+            if (source == dbg_source::copy) {
+                e.copied -= std::min(e.copied, n);
+            }
+            return;
+        }
+        e.bytes += size;
+        switch (source) {
+        case dbg_source::read: e.read += size; break;
+        case dbg_source::copy: e.copied += size; break;
+        case dbg_source::migrate: e.migrated += size; break;
+        case dbg_source::other: break;
+        }
+    } catch (...) {
+    }
+}
+
+void object_storage_page_cache_table::dbg_log(std::string_view what) {
+    if (debug_refresh_runs) {
+        debug_refresh_runs();
+    }
+    dbg_array live{}, count{}, in_read = _dbg_del_read, in_flush = _dbg_del_flush, in_comp = _dbg_del_comp, in_mig = _dbg_del_mig;
+    uint64_t tracked = 0;
+    for (const auto& [id, e] : _dbg_sstables) {
+        auto t = dbg_bucket(dbg_run_bytes(id));
+        live[t] += e.bytes;
+        count[t]++;
+        in_read[t] += e.read;
+        (e.flush == 1 ? in_flush : in_comp)[t] += e.copied;
+        in_mig[t] += e.migrated;
+        tracked += e.bytes;
+    }
+    pclogger.info("pagecache-tiers {} L={} n={} deleted={} deleted_n={} hand={} in_read={} in_flush={} in_comp={} in_mig={} bytes={} tracked={}",
+            what, fmt::join(live, ","), fmt::join(count, ","), fmt::join(_dbg_deleted, ","), fmt::join(_dbg_deleted_count, ","),
+            fmt::join(_dbg_hand, ","), fmt::join(in_read, ","), fmt::join(in_flush, ","), fmt::join(in_comp, ","),
+            fmt::join(in_mig, ","), _bytes, tracked);
+}
+
+void object_storage_page_cache_table::dbg_maybe_log() {
+    auto now = db_clock::now();
+    if (now - _dbg_last_log < std::chrono::seconds(60)) {
+        return;
+    }
+    _dbg_last_log = now;
+    dbg_log("L");
 }
 
 } // namespace db

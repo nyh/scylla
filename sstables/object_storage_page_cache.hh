@@ -15,6 +15,8 @@
 #pragma once
 
 #include <cstdint>
+#include <functional>
+#include <unordered_map>
 #include <memory>
 #include <optional>
 #include <unordered_set>
@@ -237,6 +239,21 @@ public:
     object_storage_page_cache_stats& get_stats() noexcept {
         return _stats;
     }
+
+    // TMP debug log "pagecache-tiers", for the SCT test branch only: the
+    // pages' bytes by the size tier of their sstable's run.
+    // Tells the cache whether the sstable whose pages are copied was written
+    // by a flush or a compaction.
+    virtual void debug_note_origin(sstable_id, bool flush) noexcept {}
+    // Tells the cache the size of the run of an sstable whose pages are about
+    // to be evicted with it.
+    virtual void debug_note_deleting(sstable_id, uint64_t run_bytes) noexcept {}
+    // Set by sstables_manager: refreshes debug_sst_run, and debug_run_bytes.
+    std::function<void()> debug_refresh_runs;
+    // The largest size seen for each run, summed over its active sstables.
+    std::unordered_map<run_id, uint64_t> debug_run_bytes;
+    // The run of each active sstable, as of the last refresh.
+    std::unordered_map<sstable_id, run_id> debug_sst_run;
 protected:
     object_storage_page_cache_stats _stats;
 };

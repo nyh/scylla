@@ -893,9 +893,30 @@ void sstables_manager::unplug_sstables_registry() noexcept {
 
 void sstables_manager::plug_object_storage_page_cache(sstables::object_storage_page_cache& cache) noexcept {
     _object_storage_page_cache = &cache;
+    // TMP debug log "pagecache-tiers": each run's size is the largest sum of
+    // the sizes of its active sstables seen so far.
+    cache.debug_refresh_runs = [this, &cache] {
+        std::unordered_map<run_id, uint64_t> sums;
+        cache.debug_sst_run.clear();
+        for (const auto& sst : _active) {
+            const auto& id = sst.sstable_identifier();
+            if (!id || !sst.get_storage().caches_pages(sst)) {
+                continue;
+            }
+            sums[sst.run_identifier()] += sst.data_size();
+            cache.debug_sst_run[*id] = sst.run_identifier();
+        }
+        for (const auto& [run, bytes] : sums) {
+            auto& max = cache.debug_run_bytes[run];
+            max = std::max(max, bytes);
+        }
+    };
 }
 
 void sstables_manager::unplug_object_storage_page_cache() noexcept {
+    if (_object_storage_page_cache) {
+        _object_storage_page_cache->debug_refresh_runs = nullptr;
+    }
     _object_storage_page_cache = nullptr;
 }
 

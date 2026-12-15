@@ -1309,6 +1309,13 @@ future<> object_storage_base::evict_from_page_cache(const sstable& sst) const no
     try {
         // Each shard caches the pages which it reads, so the pages of this
         // sstable are on the shard which owns it - this one.
+        // TMP debug log "pagecache-tiers": the size of the sstable's run, the
+        // largest seen, or its own size.
+        {
+            auto& run_bytes = cache->debug_run_bytes[sst.run_identifier()];
+            run_bytes = std::max(run_bytes, sst.data_size());
+            cache->debug_note_deleting(get_sstable_identifier(sst), run_bytes);
+        }
         co_await cache->evict_sstable(get_sstable_identifier(sst));
     } catch (...) {
         cache->get_stats().eviction_errors++;

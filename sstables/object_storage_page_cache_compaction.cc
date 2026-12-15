@@ -789,6 +789,7 @@ public:
                     co_await _writer->finish();
                     auto& stats = _output->cache().get_stats();
                     bool flush = _output->is_flush();
+                    _output->cache().debug_note_origin(_sst, flush);
                     (flush ? stats.flush_copied_pages : stats.compaction_copied_pages) += _copied_pages;
                     (flush ? stats.flush_copied_bytes : stats.compaction_copied_bytes) += _copied_bytes;
                 } catch (...) {

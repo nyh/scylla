@@ -739,6 +739,38 @@ private:
     void count_pages_written_during_fetch();
     // Drops the rest of the hand's batch, which it will fetch again.
     void drop_batch();
+
+    // TMP debug log "pagecache-tiers", for the SCT test branch only.
+public:
+    virtual void debug_note_origin(sstables::sstable_id sst, bool flush) noexcept override;
+    virtual void debug_note_deleting(sstables::sstable_id sst, uint64_t run_bytes) noexcept override;
+private:
+    static constexpr size_t dbg_tiers = 6;
+    using dbg_array = std::array<uint64_t, dbg_tiers>;
+    enum class dbg_source { read, copy, migrate, other };
+    struct dbg_sstable {
+        uint64_t bytes = 0;
+        uint64_t read = 0;
+        uint64_t copied = 0;
+        uint64_t migrated = 0;
+        int8_t flush = -1;
+        db_clock::time_point first = db_clock::now();
+    };
+    std::unordered_map<utils::UUID, dbg_sstable> _dbg_sstables;
+    std::unordered_map<utils::UUID, uint64_t> _dbg_deleting;
+    dbg_array _dbg_deleted{};
+    dbg_array _dbg_deleted_count{};
+    dbg_array _dbg_hand{};
+    dbg_array _dbg_del_read{};
+    dbg_array _dbg_del_flush{};
+    dbg_array _dbg_del_comp{};
+    dbg_array _dbg_del_mig{};
+    db_clock::time_point _dbg_last_log{};
+    static size_t dbg_bucket(std::optional<uint64_t> run_bytes) noexcept;
+    std::optional<uint64_t> dbg_run_bytes(utils::UUID sst) const noexcept;
+    void dbg_add(utils::UUID sst, int64_t size, dbg_source source) noexcept;
+    void dbg_log(std::string_view what);
+    void dbg_maybe_log();
 };
 
 } // namespace db
