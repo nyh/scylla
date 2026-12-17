@@ -3944,7 +3944,12 @@ future<> object_storage_page_cache_table::compact_pages() {
             if (_stopping) {
                 co_return;
             }
-            pass.evicts = over_limit() || after_incomplete;
+            // The count may be a little lower than the one which started the
+            // pass - for example, if pages were cached again, and counted
+            // twice. The pass still evicts, to eviction_target(): the cache
+            // would be over its limit again in a moment, and a pass which
+            // doesn't evict rewrites all of the cache for nothing.
+            pass.evicts = _bytes > eviction_target() || after_incomplete;
             pass.corrects_count = pass.evicts;
         }
         const bool started_over_limit = pass.evicts;

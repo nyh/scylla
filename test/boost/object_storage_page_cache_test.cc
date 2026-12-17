@@ -3607,6 +3607,42 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_by_compaction) {
     });
 }
 
+// When the count of the cache's bytes is over its limit, but the count with
+// which the compaction starts is a little under it - as when pages were
+// cached again, and counted twice, by caching on flush under overwrites - the
+// compaction still evicts pages, to 75% of the limit. Before, it rewrote all
+// of the cache without evicting any, and then another compaction started as
+// soon as the cache was over its limit again.
+SEASTAR_TEST_CASE(test_page_cache_compaction_evicts_when_recount_is_a_little_under_limit) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        db::object_storage_page_cache_table cache(env.local_db(), env.local_qp(), small_size_in_mb(), remembered_hits());
+        cache.evict_by_compaction();
+        // If a check fails during a compaction, it ends before the cache is destroyed.
+        auto stop_cache = deferred_stop(cache);
+        // The cache evicts only after it counted its bytes.
+        cache.recount_cache().get();
+        const uint64_t limit = small_shard_limit();
+        const size_t pages = limit / 4096;
+        auto sst = new_sstable_id();
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, pages - 2, 'a', std::nullopt), pages - 2);
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+        // Caching 3 of these pages again counts them twice.
+        BOOST_REQUIRE_EQUAL(copy_pages(cache, sst, 0, 3, 'a', std::nullopt), 3);
+        BOOST_REQUIRE_EQUAL(cache.cached_bytes(), (pages + 1) * 4096);
+
+        compact_and_evict(cache);
+
+        // Check that the cache holds 75% of its limit, up to one page.
+        const auto bytes = cache.cached_bytes();
+        BOOST_REQUIRE_LE(bytes, limit / 4 * 3);
+        BOOST_REQUIRE_GT(bytes, limit / 4 * 3 - 4096);
+        BOOST_REQUIRE_EQUAL(cached_page_count(cache, sst) * 4096, bytes);
+        BOOST_REQUIRE_EQUAL(cache.get_stats().capacity_evictions, pages - 2 - bytes / 4096);
+        // Check that the cache doesn't compact again.
+        BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
 // When the cache evicts by compaction, it evicts first, among the pages which
 // were never hit, those which were cached longest ago, and among those which
 // were hit, those which were last hit longest ago.

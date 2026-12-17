@@ -354,6 +354,11 @@ the pages' ages, so that the older pages add up to what it needs to evict.
   most pages may have been hit since then - for example, if a scan filled the
   cache, and it was then read for hours before its limit was lowered. The rows
   are much smaller than the pages, which the pass reads and writes anyway.
+  If this count is a little lower than the one which started the pass - say,
+  because pages were cached again, and counted twice - the pass still evicts
+  pages, unless the cache holds less than 75% of its limit: otherwise it would
+  rewrite all of the cache without evicting any, and the cache would be over
+  its limit again in a moment.
 * The compaction reads each page's last hit from `pagecache_hits`, along with
   the pages: the rows of each component are in the same order as its pages. When
   a page was cached is the timestamp of its write or of its row's, the earlier of
