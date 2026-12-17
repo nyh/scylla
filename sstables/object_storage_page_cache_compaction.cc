@@ -11,6 +11,7 @@
 // sstables/object_storage_page_cache_compaction.hh.
 
 #include <algorithm>
+#include <limits>
 #include <seastar/core/coroutine.hh>
 #include "sstables/object_storage_page_cache_compaction.hh"
 #include "sstables/compress.hh"
@@ -98,7 +99,7 @@ future<> page_cache_compaction_input::fetch_hits_until(uint64_t stored_end) {
     // little memory, and few queries.
     constexpr size_t hits_per_fetch = 1000;
     while (_next_hits && *_next_hits < stored_end) {
-        auto hits = co_await _cache.get_page_hits(_sst, component_type::Data, *_next_hits, hits_per_fetch);
+        auto hits = co_await _cache.get_page_hits(_sst, component_type::Data, *_next_hits, std::numeric_limits<int64_t>::max(), hits_per_fetch);
         _next_hits = hits.size() < hits_per_fetch ? std::nullopt : std::optional<uint64_t>(hits.back().offset + 1);
         for (auto& h : hits) {
             if (h.size) {
@@ -228,7 +229,7 @@ future<> page_cache_compaction::start(std::vector<sstable_id> inputs) {
             constexpr size_t hits_per_fetch = 100;
             std::optional<uint64_t> from = 0;
             while (from) {
-                auto hits = co_await _cache.get_page_hits(sst, component_type::Data, *from, hits_per_fetch);
+                auto hits = co_await _cache.get_page_hits(sst, component_type::Data, *from, std::numeric_limits<int64_t>::max(), hits_per_fetch);
                 if (std::ranges::any_of(hits, [] (const auto& h) { return h.size != 0; })) {
                     co_return;
                 }

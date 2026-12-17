@@ -313,7 +313,9 @@ private:
     // write it again, and count its bytes twice, until the hand's next pass
     // recounts the cache. So the source reads which pages are cached ahead
     // of the request, a batch of their rows in pagecache_hits at a time,
-    // which costs much less than writing the pages.
+    // which costs much less than writing the pages. It reads only the rows
+    // of the request's range: a point read requests just a page or two, and
+    // the component may have many more cached pages after them.
     //
     // A page cached after its batch was read is cached again, and a page
     // evicted after it was read isn't cached by this read: both are rare and
@@ -336,7 +338,7 @@ private:
                 co_return false;
             }
             try {
-                _cached_ahead = co_await _cache.get_page_hits(_sst, _component, start, cached_ahead_batch);
+                _cached_ahead = co_await _cache.get_page_hits(_sst, _component, start, _pages_end, cached_ahead_batch);
             } catch (...) {
                 _cache.get_stats().read_errors++;
                 sstlog.log(log_level::warn, cache_error_rate_limit,

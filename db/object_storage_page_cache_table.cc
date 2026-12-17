@@ -1614,7 +1614,7 @@ future<> object_storage_page_cache_table::write_hits(utils::UUID sstable, sstrin
 
 future<std::vector<sstables::object_storage_page_cache::page_hits>>
 object_storage_page_cache_table::get_page_hits(sstables::sstable_id sst, sstables::component_type component,
-        uint64_t from, size_t max_pages) {
+        uint64_t from, uint64_t to, size_t max_pages) {
     utils::get_local_injector().inject("object_storage_page_cache_get_page_hits", [] {
         throw std::runtime_error("object_storage_page_cache_get_page_hits: injected error");
     });
@@ -1622,7 +1622,7 @@ object_storage_page_cache_table::get_page_hits(sstables::sstable_id sst, sstable
     // cache, and compaction, ask which pages are cached while they hold their
     // permits.
     auto rs = co_await query_component(_db, PAGECACHE_HITS, sst, fmt::to_string(component),
-            from, std::numeric_limits<int64_t>::max(), max_pages, "object_storage_page_cache_get_page_hits");
+            from, to, max_pages, "object_storage_page_cache_get_page_hits");
     std::vector<page_hits> ret;
     ret.reserve(rs.rows().size());
     for (const auto& row : rs.rows()) {

@@ -229,7 +229,7 @@ page - and between pages of a query, when the querier cache saves the
 query's sstable reader - and at the first page which isn't cached, reads all the rest of its range from the
 object store with a single request - even if some of it is cached - and
 caches the pages it reads which aren't cached already: it reads which of the
-following pages are cached from their rows in `pagecache_hits`, in batches,
+following pages of its range are cached from their rows in `pagecache_hits`, in batches,
 so that caching a page again doesn't write it again, and count it twice.
 This minimizes the number of requests, assuming that a request costs the
 same regardless of its size. A read may skip

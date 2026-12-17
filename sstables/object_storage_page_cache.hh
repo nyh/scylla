@@ -124,12 +124,12 @@ public:
     virtual std::unique_ptr<copied_pages_writer> make_copied_pages_writer(sstable_id sst, component_type component) = 0;
 
     // Returns which pages of the sstable's component are cached, and when
-    // they were last hit: those whose start offset is at least "from", in
+    // they were last hit: those whose start offset is in [from, to), in
     // offset order - but at most max_pages of them, so fewer than max_pages
     // means that there are no more. Unlike read_pages(), it doesn't read the
     // pages themselves, and never records hits.
     virtual future<std::vector<page_hits>> get_page_hits(sstable_id sst, component_type component,
-            uint64_t from, size_t max_pages) = 0;
+            uint64_t from, uint64_t to, size_t max_pages) = 0;
 
     // A read of the cached pages of a range of an sstable component, which
     // returns the pages one by one, at increasing offsets (see read_pages()).
