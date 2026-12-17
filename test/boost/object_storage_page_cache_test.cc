@@ -4073,7 +4073,7 @@ SEASTAR_TEST_CASE(test_page_cache_count_deletes_rows_of_components_without_pages
         BOOST_REQUIRE_EQUAL(row_sizes(env, cached).size(), pages * 9 / 10);
         BOOST_REQUIRE_EQUAL(row_sizes(env, lost).size(), 0);
         BOOST_REQUIRE_EQUAL(row_sizes(env, lost_data).size(), 0);
-        BOOST_REQUIRE_EQUAL(cache.get_page_hits(lost_data, Index, 0, 10).get().size(), 1);
+        BOOST_REQUIRE_EQUAL(cache.get_page_hits(lost_data, Index, 0, std::numeric_limits<int64_t>::max(), 10).get().size(), 1);
         // Check that the cache doesn't need to evict pages.
         BOOST_REQUIRE(!cache.maybe_compact_pages());
     });
@@ -4939,8 +4939,10 @@ public:
     // The cached 4 KiB Data pages of other sstables, by their offsets, with
     // their last hits - which only get_page_hits() returns.
     std::map<sstables::sstable_id, std::map<uint64_t, std::optional<db_clock::time_point>>> other_sstables_hits;
-    // How many times get_page_hits() was called.
+    // How many times get_page_hits() was called, and how many pages of
+    // test_sstable it returned.
     int reads = 0;
+    size_t page_hits_returned = 0;
     // How many pages put_page() cached, and how many pages which were
     // cached were read from the object store (note_cached_page_read()).
     int puts = 0;
@@ -5030,7 +5032,7 @@ public:
         return std::make_unique<writer>(*this, sst, component);
     }
     virtual future<std::vector<page_hits>> get_page_hits(sstables::sstable_id sst, sstables::component_type component,
-            uint64_t from, size_t max_pages) override {
+            uint64_t from, uint64_t to, size_t max_pages) override {
         reads++;
         if (fail_gets) {
             return make_exception_future<std::vector<page_hits>>(std::runtime_error("fake_page_cache: get_page_hits failed"));
@@ -5038,17 +5040,18 @@ public:
         std::vector<page_hits> ret;
         if (auto it = other_sstables_hits.find(sst); it != other_sstables_hits.end()) {
             for (auto [offset, last_hit] : it->second) {
-                if (offset >= from && ret.size() < max_pages && component == Data) {
+                if (offset >= from && offset < to && ret.size() < max_pages && component == Data) {
                     ret.push_back(page_hits{offset, 4096, last_hit});
                 }
             }
             return make_ready_future<std::vector<page_hits>>(std::move(ret));
         }
         for (auto it = pages.lower_bound({component, from});
-                it != pages.end() && it->first.first == component && ret.size() < max_pages; ++it) {
+                it != pages.end() && it->first < std::pair(component, to) && ret.size() < max_pages; ++it) {
             auto lh = last_hits.find(it->first);
             ret.push_back(page_hits{it->first.second, it->second.size(), lh == last_hits.end() ? std::nullopt : lh->second});
         }
+        page_hits_returned += ret.size();
         return make_ready_future<std::vector<page_hits>>(std::move(ret));
     }
     class cursor : public page_cursor {
@@ -5309,6 +5312,36 @@ SEASTAR_THREAD_TEST_CASE(test_page_cached_source_doesnt_cache_cached_pages_again
     BOOST_REQUIRE_EQUAL(cache.data_page(uncached * 4096), object.bytes(uncached * 4096, 4096));
     // Check that the source learned which pages are cached in three batches.
     BOOST_REQUIRE_EQUAL(cache.reads, 3);
+}
+
+// After a miss, the source reads which pages of its range are cached - but not
+// which pages after its range are: a point read reads one page, and reading
+// the rows of the many cached pages which may follow it would cost much more
+// CPU than the rest of the read.
+SEASTAR_THREAD_TEST_CASE(test_page_cached_source_doesnt_look_up_pages_after_its_range) {
+    fake_page_cache cache;
+    const uint64_t size = 100 * 4096;
+    fake_object object(size);
+    auto geometry = make_shared<sstables::fixed_size_page_geometry>(size);
+    // Cache all the pages, except page 10.
+    for (uint64_t i = 0; i < 100; i++) {
+        if (i != 10) {
+            cache.pages[{Data, i * 4096}] = object.bytes(i * 4096, 4096);
+        }
+    }
+
+    // Check that a read of a part of page 10 finds no cached pages in its
+    // range, and caches the page.
+    BOOST_REQUIRE_EQUAL(read_cached(cache, object, geometry, 10 * 4096 + 100, 1000), object.bytes(10 * 4096 + 100, 1000));
+    BOOST_REQUIRE_EQUAL(cache.puts, 1);
+    BOOST_REQUIRE_EQUAL(cache.page_hits_returned, 0);
+
+    // Check that a read which ends in page 12 finds just the two cached pages
+    // after page 10, including the one it reads only a part of.
+    cache.pages.erase({Data, 10 * 4096});
+    BOOST_REQUIRE_EQUAL(read_cached(cache, object, geometry, 10 * 4096, 2 * 4096 + 100), object.bytes(10 * 4096, 2 * 4096 + 100));
+    BOOST_REQUIRE_EQUAL(cache.puts, 2);
+    BOOST_REQUIRE_EQUAL(cache.page_hits_returned, 2);
 }
 
 // A source which must not populate the cache reads the pages which are
@@ -6289,7 +6322,7 @@ SEASTAR_TEST_CASE(test_page_cache_get_page_hits) {
         cache.put_page(sst, Index, 0, make_page('e')).get();
         cache.get_pages(sst, Data, 0, 4096, 100, sstables::populate_disk_cache::yes).get();
 
-        auto hits = cache.get_page_hits(sst, Data, 0, 100).get();
+        auto hits = cache.get_page_hits(sst, Data, 0, std::numeric_limits<int64_t>::max(), 100).get();
         BOOST_REQUIRE_EQUAL(hits.size(), 4);
         // Check that the offsets and sizes are those of the pages, of the
         // component asked for.
@@ -6309,9 +6342,14 @@ SEASTAR_TEST_CASE(test_page_cache_get_page_hits) {
         // Check that a copied page is cached like any other.
         check_pages(cache.get_pages(sst, Data, 8192, 8193, 100, no_hits).get(), {{8192, 'c'}});
         // Check that the pages are returned from "from", at most max_pages.
-        hits = cache.get_page_hits(sst, Data, 4097, 1).get();
+        hits = cache.get_page_hits(sst, Data, 4097, std::numeric_limits<int64_t>::max(), 1).get();
         BOOST_REQUIRE_EQUAL(hits.size(), 1);
         BOOST_REQUIRE_EQUAL(hits[0].offset, 8192);
+        // Check that only the pages which start before "to" are returned.
+        hits = cache.get_page_hits(sst, Data, 4096, 12288, 100).get();
+        BOOST_REQUIRE_EQUAL(hits.size(), 2);
+        BOOST_REQUIRE_EQUAL(hits[0].offset, 4096);
+        BOOST_REQUIRE_EQUAL(hits[1].offset, 8192);
     });
 }
 
@@ -6366,13 +6404,13 @@ SEASTAR_TEST_CASE(test_page_cache_copied_pages_writer) {
         // Check that the pages aren't cached before the writer finishes, but
         // are counted.
         BOOST_REQUIRE(cache.get_pages(sst, Data, 0, 1 << 20, 100, no_hits).get().empty());
-        BOOST_REQUIRE(cache.get_page_hits(sst, Data, 0, 100).get().empty());
+        BOOST_REQUIRE(cache.get_page_hits(sst, Data, 0, std::numeric_limits<int64_t>::max(), 100).get().empty());
         BOOST_REQUIRE_EQUAL(cache.cached_bytes(), 2 * 4096 + 100);
         writer->finish().get();
         writer->close().get();
         // Check that the pages are cached, with their last hits.
         check_pages(cache.get_pages(sst, Data, 0, 1 << 20, 100, no_hits).get(), {{0, 'a'}, {4096, 'b'}, {8192, 'c', 100}});
-        auto hits = cache.get_page_hits(sst, Data, 0, 100).get();
+        auto hits = cache.get_page_hits(sst, Data, 0, std::numeric_limits<int64_t>::max(), 100).get();
         BOOST_REQUIRE_EQUAL(hits.size(), 3);
         BOOST_REQUIRE(hits[0].last_hit == hit1);
         BOOST_REQUIRE(!hits[1].last_hit);
