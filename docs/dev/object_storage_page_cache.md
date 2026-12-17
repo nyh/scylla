@@ -64,7 +64,9 @@ The count of the cache's bytes finds pages only through their rows in
 `pagecache_hits`. An eviction pass (see "Eviction") reads both tables, so it
 corrects the differences between them: it counts a page without a row, and
 gives it one if it keeps the page; and it stops counting a row without a page,
-and deletes it. Between these passes, the cache avoids such differences:
+and deletes it. A page which is cached again is counted again; if that happens
+during a pass, the pass drops the older copy which it reads, and stops counting
+it. Between these passes, the cache avoids such differences:
 
 * A page's row in `pagecache_hits` is written before the page itself. The pages
   which a compaction or a flush copies are added in an sstable after the
@@ -388,8 +390,10 @@ already deleted. The next pass counts them as it reads them. So after a pass
 which evicted pages didn't complete - because it stopped, failed, or was stopped
 by a user - another one always starts, although the cache may not seem to be over
 its limit. This one doesn't stop itself, so the sstables which are deleted only
-when a pass ends are eventually deleted. (If the node restarts first, the cache
-may exceed its limit by these pages, until its next pass.)
+when a pass ends are eventually deleted. If the node shuts down first, it records
+that a pass is needed, in its record of a clean shutdown (see "The tables"),
+and the pass starts when the node starts again. (After a crash, the cache may exceed its
+limit by these pages, until its next pass.)
 
 When memtables take too much memory, a pass doesn't wait for it, so it doesn't
 write the rows of such pages. Its own count includes them, but counting the rows

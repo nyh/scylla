@@ -45,6 +45,10 @@ namespace cql3 {
 class query_processor;
 }
 
+namespace query {
+class result_memory_limiter;
+}
+
 namespace replica {
 class database;
 }
@@ -531,6 +535,12 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // The writes of pages and hits, and the operations on whole sstables,
     // which drain() waits for - and after which they do nothing.
     gate _operations;
+    // The memory of the results of get_page_hits()'s queries. A read which
+    // populates the cache holds memory of the database's result memory
+    // limiter while it asks which pages are cached, so if these queries
+    // waited for the same memory, such reads could wait for each other
+    // forever.
+    std::unique_ptr<query::result_memory_limiter> _page_hits_result_memory;
     // Wakes up the background fiber when the cache's size limit changes - if
     // it was lowered, the cache may need to evict pages now.
     utils::observer<uint64_t> _size_observer;
@@ -582,6 +592,7 @@ public:
     // object_storage_page_cache_max_remembered_hits, which it follows while
     // the cluster config manager is plugged in (see plug_cluster_config()).
     object_storage_page_cache_table(replica::database& db, cql3::query_processor& qp);
+    ~object_storage_page_cache_table();
     // A cache with the given settings, for tests.
     object_storage_page_cache_table(replica::database& db, cql3::query_processor& qp, uint64_t size_in_mb,
             uint64_t max_remembered_hits);
@@ -627,6 +638,12 @@ public:
     // the background fiber, after a startup which found no record of a
     // clean shutdown, and by tests.
     future<> reconcile();
+    // Returns whether this shard's previous shutdown was recorded as clean,
+    // and deletes the record. drain() records a clean shutdown - and whether
+    // an eviction pass is needed to find pages without rows, which then
+    // starts even if the cache isn't over its limit. Called by the background
+    // fiber, and by tests.
+    future<bool> check_clean_shutdown();
     // Plugs in the disk space monitor of the node's local disk, on shard 0,
     // which tells the caches of all the shards of the disk's usage, until
     // drain() (see apply_disk_space()).
@@ -813,9 +830,6 @@ private:
     // This shard's share of the configured size, in bytes, or 0 if the
     // cache is unlimited.
     uint64_t configured_limit() const noexcept;
-    // Returns whether this shard's previous shutdown was recorded as clean,
-    // and deletes the record. drain() records a clean shutdown.
-    future<bool> check_clean_shutdown();
     future<> record_clean_shutdown() noexcept;
     // Waits until the commitlog of the system tables was replayed (see
     // system_tables_replayed()) - which may hold the last flushed-before
