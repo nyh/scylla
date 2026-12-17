@@ -762,7 +762,7 @@ uint64_t object_storage_page_cache_table::estimated_size() const noexcept {
     // of the limit (see evict_if_needed()), so a full cache holds 90% to 100%
     // of its limit - 95% on average. If it evicts by compaction, it evicts to
     // 75% of the limit (see eviction_target()) - 87.5% on average.
-    return _evicts_by_compaction ? limit() / 8 * 7 : limit() / 20 * 19;
+    return _evicts_by_compaction ? limit() / 12 * 11 : limit() / 20 * 19;
 }
 
 void object_storage_page_cache_table::note_reference(sstables::sstable_id sst, sstables::component_type component,
@@ -4057,7 +4057,7 @@ uint64_t object_storage_page_cache_table::eviction_target() const noexcept {
         // See compact_pages(). With each pass, the cache's size goes from its
         // limit to this, so each page evicted costs writing 3 pages which are
         // kept.
-        return limit() / 4 * 3;
+        return limit() / 6 * 5;
     }
     return limit() / 10 * 9;
 }
