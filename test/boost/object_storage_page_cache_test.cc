@@ -220,10 +220,10 @@ static uint64_t small_shard_limit() {
     return small_size_in_mb() * 1024 * 1024 / this_smp_shard_count();
 }
 
-// The size to which a cache which evicts by compaction evicts: 85% of its
-// limit (see object_storage_page_cache_table::eviction_target()).
-static uint64_t compaction_eviction_target(uint64_t limit) {
-    return limit / 20 * 17;
+// The size to which a cache which evicts by compaction evicts: by default,
+// 85% of its limit (see object_storage_page_cache_table::eviction_target()).
+static uint64_t compaction_eviction_target(uint64_t limit, double target = 0.85) {
+    return uint64_t(limit * target);
 }
 
 // For how many pages, at most, each shard's filter of the pages whose hits
@@ -3610,6 +3610,45 @@ SEASTAR_TEST_CASE(test_page_cache_evicts_by_compaction) {
         BOOST_REQUIRE_LT(disk, bytes * 1.2);
         // Check that the cache doesn't compact again.
         BOOST_REQUIRE(!cache.maybe_compact_pages());
+    });
+}
+
+// The cache evicts by compaction to object_storage_page_cache_eviction_target
+// of its limit, and follows that option when it changes.
+SEASTAR_TEST_CASE(test_page_cache_eviction_target_option) {
+    return do_with_cql_env_thread([] (cql_test_env& env) {
+        // The database's cache, which follows the cluster config options
+        // while the cluster config manager is plugged in.
+        auto* cache = &database_cache(env);
+        env.db().invoke_on_all([&env] (replica::database& db) {
+            db.plug_cluster_config(env.cluster_config_manager().local());
+        }).get();
+        auto unplug = defer([&env] () noexcept {
+            env.db().invoke_on_all(&replica::database::unplug_cluster_config).get();
+        });
+        auto set_option = [&] (std::string_view name, auto value) {
+            env.execute_cql(fmt::format("ALTER CLUSTER WITH {} = {}", name, value)).get();
+            env.cluster_config_manager().local().refresh().get();
+        };
+        set_option("object_storage_page_cache_size_in_mb", small_size_in_mb());
+        set_option("object_storage_page_cache_eviction_target", 0.7);
+        BOOST_REQUIRE(eventually_true([&] { return cache->bytes_counted(); }));
+        const uint64_t limit = small_shard_limit();
+        const auto target = compaction_eviction_target(limit, 0.7);
+        // The cache's limit, in pages which a copy caches - which doesn't put
+        // the cache over its limit, so no pass starts while the copy's pages
+        // aren't in the cache's tables yet - and then one more page.
+        copy_pages(*cache, new_sstable_id(), 0, limit / 4096, 'a', std::nullopt);
+        cache->put_page(new_sstable_id(), Data, 0, make_page('b')).get();
+
+        // Check that a pass - this one's, or the background fiber's - evicts
+        // the cache to 70% of its limit, up to one page.
+        BOOST_REQUIRE(eventually_true([&] {
+            return cache->maybe_compact_pages() || cache->compacting_pages() || cache->cached_bytes() <= target;
+        }));
+        BOOST_REQUIRE(eventually_true([&] { return !cache->compacting_pages(); }));
+        BOOST_REQUIRE_LE(cache->cached_bytes(), target);
+        BOOST_REQUIRE_GT(cache->cached_bytes(), target - 4096);
     });
 }
 

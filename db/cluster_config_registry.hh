@@ -83,6 +83,7 @@ inline constexpr std::string_view object_storage_page_cache_size_in_mb = "object
 inline constexpr std::string_view object_storage_page_cache_max_remembered_hits = "object_storage_page_cache_max_remembered_hits";
 inline constexpr std::string_view object_storage_page_cache_populate_on_flush = "object_storage_page_cache_populate_on_flush";
 inline constexpr std::string_view object_storage_page_cache_space_amplification_limit = "object_storage_page_cache_space_amplification_limit";
+inline constexpr std::string_view object_storage_page_cache_eviction_target = "object_storage_page_cache_eviction_target";
 
 }
 

@@ -640,6 +640,45 @@ which apply to every node, and take effect without a restart. For example:
   other options, it can also be set for a datacenter, a rack or a node, for
   example ``ALTER NODE <host id> WITH
   object_storage_page_cache_space_amplification_limit = 1.5``.
+* ``object_storage_page_cache_eviction_target`` (default 0.85): when the cache
+  is full, it evicts pages until it holds this fraction of its size, in a
+  compaction which rewrites the pages which it keeps. So a full cache holds
+  between this fraction of its size and all of it, and the cache writes to the
+  local disk about ``1 / (1 - target)`` times the bytes which it fetches from
+  the object store on misses - the pages, and their rewrites by the compactions
+  which evict pages: about 7 with the default, 5 with 0.8 and 10 with 0.9.
+  A higher target holds more pages, so reads miss less, but the cache writes
+  more to the local disk. Like the space amplification limit, it can also be set
+  for a datacenter, a rack or a node. Which target suits a workload:
+
+  * If all that the workload reads fits in the cache, nothing is evicted, and
+    the target doesn't matter.
+  * If the pages which are read again fit in the cache with room to spare, and
+    the rest of the cache holds pages which are read only once - as with
+    scans - lower the target: the pages which a higher target keeps aren't read
+    again, but they are rewritten.
+  * If the workload mostly reads, and what it reads is a little more than the
+    cache holds, so that most reads hit, raise the target, up to 0.9: each
+    percent of the cache's size saves misses, and since misses are few, so are
+    the writes which they cause.
+  * If what the workload reads is much more than the cache holds, so that many
+    reads miss, lower the target: the writes grow with the misses, and a few
+    percent more of the cache saves few of them.
+  * If the workload writes a lot, most of the cached pages leave the cache when
+    the compactions of their tables delete their SSTables, without being
+    evicted, so the target matters less. Raising
+    ``object_storage_page_cache_space_amplification_limit`` saves more writes
+    then.
+  * With caching on flush (see below), keep the target above 0.75. The pages
+    which a flush caches are evicted right after the quarter of the cache's
+    pages which were read longest ago, or never. A target of 0.75 or less evicts
+    all of that quarter in each eviction, so the next eviction evicts the pages
+    which were flushed since first, often before they are read. To keep the
+    flushed pages longer, until they are read, make the cache larger.
+
+  In general, raise the target when requests to the object store cost more than
+  writes to the local disk, and lower it when the local disk's write bandwidth
+  or endurance is the bottleneck.
 
 Whether memtable flushes cache the pages of the SSTables which they write is
 set per table, with the ``object_storage_page_cache_populate_on_flush``
@@ -713,10 +752,12 @@ The ``pagecache`` table uses incremental compaction (ICS). The cache also
 compacts all of its SSTables itself, on each shard:
 
 * When the cache is full. This compaction evicts pages: it doesn't write them to
-  its output, until the cache holds 75% of its configured size. It frees the disk
-  space of the evicted pages as it goes. It rewrites the pages which it keeps, so
-  when the cache is full, these compactions write about 3 bytes for each byte of
-  pages which the cache caches.
+  its output, until the cache holds
+  ``object_storage_page_cache_eviction_target`` (by default 0.85) of its
+  configured size. It frees the disk space of the evicted pages as it goes. It
+  rewrites the pages which it keeps, so when the cache is full, these
+  compactions write about ``target / (1 - target)`` bytes for each byte of pages
+  which the cache caches - 5.7 with the default.
 * When the SSTables take more than
   ``object_storage_page_cache_space_amplification_limit`` (by default 1.2) times
   the disk space which the cache's pages need. This happens when SSTables whose

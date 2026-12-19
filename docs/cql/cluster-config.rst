@@ -418,6 +418,14 @@ Available options
        disk space but fewer writes. It applies to the pages of all the tables cached on a node
        together. Range: greater than 1. Default: ``1.2``. See
        :ref:`Disk usage <admin-object-storage-disk-cache-disk-usage>`.
+   * - ``object_storage_page_cache_eviction_target``
+     - float
+     - ``CLUSTER``, ``DATACENTER``, ``RACK``, ``NODE``
+     - When the object storage page cache is full, the fraction of its size to which it evicts
+       pages, in a compaction which rewrites the pages which it keeps. A higher target misses
+       less, but writes more to the local disk: about ``1 / (1 - target)`` times the bytes
+       which the cache fetches from the object store. Range: 0.5 to 0.99. Default: ``0.85``.
+       See :ref:`Object storage page cache <admin-object-storage-disk-cache>`.
    * - ``object_storage_page_cache_populate_on_flush``
      - boolean
      - ``CLUSTER``, ``KEYSPACE``, ``TABLE``

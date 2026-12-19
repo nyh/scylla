@@ -140,6 +140,9 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // byte which their pages need, before the cache compacts them (see
     // maybe_compact_pages()).
     double _space_amplification_limit;
+    // The fraction of its limit to which eviction by compaction shrinks the
+    // cache (see eviction_target()).
+    double _eviction_target;
     // Whether the cache is compacting all of this shard's pagecache sstables
     // (see compact_pages()).
     bool _compacting_pages = false;
@@ -338,6 +341,9 @@ class object_storage_page_cache_table : public sstables::object_storage_page_cac
     // Follows the cluster config option which is _space_amplification_limit,
     // like _size_in_mb_registration.
     std::optional<cluster_config_manager::config_callback_registration> _space_amplification_limit_registration;
+    // Follows the cluster config option which is _eviction_target, like
+    // _size_in_mb_registration.
+    std::optional<cluster_config_manager::config_callback_registration> _eviction_target_registration;
     // The cluster config manager, from which caches_flushes() reads the
     // object_storage_page_cache_populate_on_flush option of each table, while
     // it is plugged in (see plug_cluster_config()).
@@ -827,6 +833,7 @@ private:
     future<> set_size_in_mb(uint64_t size_in_mb);
     future<> set_max_remembered_hits(uint64_t max_remembered_hits);
     future<> set_space_amplification_limit(double space_amplification_limit);
+    future<> set_eviction_target(double eviction_target);
     // This shard's share of the configured size, in bytes, or 0 if the
     // cache is unlimited.
     uint64_t configured_limit() const noexcept;

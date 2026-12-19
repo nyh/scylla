@@ -291,6 +291,21 @@ constexpr std::array registry_options = {
         .default_value = 1.2,
         .valid_range = floating_point_range::make({1, false}, {std::numeric_limits<double>::max()}),
     },
+    option{
+        .name = option_name::object_storage_page_cache_eviction_target,
+        .description = "When the object storage page cache grows beyond its limit, it evicts pages until it holds this fraction "
+                "of its limit, in a compaction of all its pages, which rewrites the pages it keeps. So a full cache holds "
+                "between this fraction of its limit and all of it, and each byte which it evicts costs writing about "
+                "target / (1 - target) bytes which it keeps to the local disk: 5.7 for the default of 0.85, 4 for 0.8, 9 for 0.9. "
+                "Since the cache evicts as many bytes as it caches, it writes to the local disk about 1 / (1 - target) "
+                "times the bytes which it fetches from the object store on misses, counting the pages' own writes. A higher "
+                "target holds more pages, so it misses less, but writes more. Raise it when the object store's requests "
+                "cost more than the local disk's writes; lower it when the local disk's write bandwidth or endurance is "
+                "the bottleneck",
+        .scopes = node_oriented_scopes,
+        .default_value = 0.85,
+        .valid_range = floating_point_range::make({0.5}, {0.99}),
+    },
     // Read by the object storage page cache on each memtable flush of a table
     // whose keyspace caches pages ('disk_cache': 'pages').
     option{

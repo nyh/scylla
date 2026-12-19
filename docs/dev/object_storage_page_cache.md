@@ -291,7 +291,9 @@ memtables").
   large cache - but the background fiber recounts it.
 * When a shard's cache grows beyond its share of
   `object_storage_page_cache_size_in_mb`, it evicts the pages which were least
-  recently hit, approximately, until it holds 85% of its limit (see below).
+  recently hit, approximately, until it holds
+  `object_storage_page_cache_eviction_target` (85% by default) of its limit
+  (see below).
 * When the node's local disk is almost full, the cache shrinks below its
   configured size (`apply_disk_space()`). At `critical_disk_utilization_level`
   the node rejects user writes and drains all compaction, so the cache couldn't
@@ -334,15 +336,26 @@ sstables of about 1 GB, it completes its output sstable, and deletes the inputs
 copy of the cache. But sstables which have keys from the whole token range,
 such as those which memtable flushes wrote, are deleted only when it ends.
 
-A pass rewrites the pages which it keeps. To rewrite them fewer times, it evicts
-15% of the cache: the cache shrinks to 85% of its limit (`eviction_target()`),
-and grows back to the limit before the next pass. So it holds 92.5% of its limit
-on average, and each byte evicted costs writing about six bytes which are kept.
-A lower target would rewrite fewer bytes per byte evicted, but it evicts pages
-which are still read: they miss, are cached again, and must be evicted again. In
-scaled-down benchmarks of point reads of more data than the cache holds, a
-target of 75% missed more than a target of 83% to 90%, and wrote more to the
-local disk; a target of 90% passed more often, and wrote more, than 83% to 85%.
+A pass rewrites the pages which it keeps. The cache shrinks to its eviction
+target (`eviction_target()`: `object_storage_page_cache_eviction_target` of its
+limit, 85% by default), and grows back to the limit before the next pass. So it
+holds halfway between the two on average - 92.5% of its limit by default - and
+each byte evicted costs writing `target / (1 - target)` bytes which are kept:
+5.7 with 85%, 4 with 80%, 9 with 90%. A full cache evicts as many bytes as it
+caches, so it writes to the local disk about `1 / (1 - target)` times the bytes
+which it fetches on misses. A higher target holds more pages, so fewer reads
+miss, but it writes more; a lower one writes less, but evicts pages which are
+still read: they miss, are cached again, and must be evicted again.
+
+In scaled-down benchmarks of point reads of more data than the cache holds, a
+target of 75% missed more than 83% to 90%, and wrote more to the local disk. In
+runs at two scales, 83% and 85% missed from about as much as the hand (which
+evicts to 90%, so a full cache holds 95% on average) to less, and 90% missed less
+than the hand by 4 to 5 percentage points; but in the steps without writes to the
+user's table, 85% wrote about twice as much to the local disk as the hand, and
+90% 2.4 to 3.2 times as much. Which is better depends on what a miss costs
+against a write to the local disk, so the target is an option, whose default is
+in the middle.
 
 #### Which pages are evicted
 
@@ -360,7 +373,7 @@ the pages' ages, so that the older pages add up to what it needs to evict.
   are much smaller than the pages, which the pass reads and writes anyway.
   If this count is a little lower than the one which started the pass - say,
   because pages were cached again, and counted twice - the pass still evicts
-  pages, unless the cache holds less than 85% of its limit: otherwise it would
+  pages, unless the cache holds less than its eviction target: otherwise it would
   rewrite all of the cache without evicting any, and the cache would be over
   its limit again in a moment.
 * The compaction reads each page's last hit from `pagecache_hits`, along with
@@ -869,8 +882,9 @@ section explains what they tell, together.
 `estimated_misses`, with the label `size` of `0.25x`, `0.5x`, `1x`, `2x`, `4x`
 and `8x`, estimates how many misses the cache would have had if it were that
 multiple of its average size when it is full: whenever the cache is larger
-than its limit, it evicts pages until it holds 85% of its limit, so a full cache
-holds 85% to 100% of its limit - 92.5% on average. Divided by the pages which were
+than its limit, it evicts pages until it holds its eviction target, so a full
+cache holds that to 100% of its limit - 92.5% on average with the default
+target of 85%. Divided by the pages which were
 read, it is the estimated miss ratio of that size - over a time range, say in
 Prometheus:
 

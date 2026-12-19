@@ -393,6 +393,8 @@ object_storage_page_cache_table::object_storage_page_cache_table(replica::databa
     , _size_known(true)
     , _space_amplification_limit(cluster_config_registry::to_floating_point(*cluster_config_registry::find(
             cluster_config_registry::option_name::object_storage_page_cache_space_amplification_limit), std::nullopt))
+    , _eviction_target(cluster_config_registry::to_floating_point(*cluster_config_registry::find(
+            cluster_config_registry::option_name::object_storage_page_cache_eviction_target), std::nullopt))
     , _max_remembered_hits(max_remembered_hits)
     // A query of get_page_hits() returns at most a few hundred small rows, so
     // this is enough for hundreds of concurrent queries.
@@ -449,6 +451,13 @@ void object_storage_page_cache_table::plug_cluster_config(cluster_config_manager
             co_await set_space_amplification_limit(space_amplification_limit);
             pclogger.info("The object storage page cache's {} is {}", opt.name, space_amplification_limit);
         });
+        const auto* target_opt = cluster_config_registry::find(cluster_config_registry::option_name::object_storage_page_cache_eviction_target);
+        _eviction_target_registration = ccm.register_config_callback(sstring(target_opt->name),
+                [this] (const cluster_config_registry::option& opt, const cluster_config_manager::lookup_context&, std::optional<sstring> value) -> future<> {
+            auto eviction_target = cluster_config_registry::to_floating_point(opt, value);
+            co_await set_eviction_target(eviction_target);
+            pclogger.info("The object storage page cache's {} is {}", opt.name, eviction_target);
+        });
     }
     // The manager delivers each table's value of the option when it starts,
     // and then whenever it changes - after it installed the new value, which
@@ -471,7 +480,8 @@ void object_storage_page_cache_table::plug_cluster_config(cluster_config_manager
 
 future<> object_storage_page_cache_table::unplug_cluster_config() noexcept {
     // The settings keep their last values.
-    for (auto* registration : {&_size_in_mb_registration, &_max_remembered_hits_registration, &_space_amplification_limit_registration}) {
+    for (auto* registration : {&_size_in_mb_registration, &_max_remembered_hits_registration, &_space_amplification_limit_registration,
+            &_eviction_target_registration}) {
         if (*registration) {
             co_await (*registration)->stop();
             registration->reset();
@@ -627,6 +637,15 @@ future<> object_storage_page_cache_table::set_space_amplification_limit(double s
     });
 }
 
+future<> object_storage_page_cache_table::set_eviction_target(double eviction_target) {
+    // The next eviction pass shrinks the cache to the new target.
+    co_await _db.container().invoke_on_all([eviction_target] (replica::database& db) {
+        if (auto* cache = db.get_object_storage_page_cache()) {
+            cache->_eviction_target = eviction_target;
+        }
+    });
+}
+
 uint64_t object_storage_page_cache_table::configured_limit() const noexcept {
     return _size_in_mb() * 1024 * 1024 / this_smp_shard_count();
 }
@@ -761,8 +780,9 @@ uint64_t object_storage_page_cache_table::estimated_size() const noexcept {
     // Whenever the cache is larger than its limit, the hand evicts it to 90%
     // of the limit (see evict_if_needed()), so a full cache holds 90% to 100%
     // of its limit - 95% on average. If it evicts by compaction, it evicts to
-    // 85% of the limit (see eviction_target()) - 92.5% on average.
-    return _evicts_by_compaction ? limit() / 40 * 37 : limit() / 20 * 19;
+    // _eviction_target of the limit (see eviction_target()) - so it holds
+    // halfway between that and the limit on average.
+    return _evicts_by_compaction ? uint64_t(limit() * (1 + _eviction_target) / 2) : limit() / 20 * 19;
 }
 
 void object_storage_page_cache_table::note_reference(sstables::sstable_id sst, sstables::component_type component,
@@ -4058,12 +4078,12 @@ uint64_t object_storage_page_cache_table::eviction_target() const noexcept {
     }
     if (_evicts_by_compaction) {
         // See compact_pages(). With each pass, the cache's size goes from its
-        // limit to this, so each page evicted costs writing about 6 pages
-        // which are kept. A lower target would rewrite fewer pages per page
-        // evicted, but it evicts pages which are still read, which then miss,
-        // are cached again, and need to be evicted again (see "Eviction by
-        // compaction" in docs/dev/object_storage_page_cache.md).
-        return limit() / 20 * 17;
+        // limit to this, so each page evicted costs writing about
+        // target / (1 - target) pages which are kept - 5.7 for the default
+        // of 0.85. A lower target would rewrite fewer pages per page evicted,
+        // but the cache holds fewer pages, so more reads miss (see "Eviction
+        // by compaction" in docs/dev/object_storage_page_cache.md).
+        return uint64_t(limit() * _eviction_target);
     }
     return limit() / 10 * 9;
 }
